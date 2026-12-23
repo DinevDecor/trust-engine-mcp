@@ -265,6 +265,57 @@ def test_offline_makes_no_request():
     assert r["verdict"] == "REVIEW" and r["reasons"] == ["CHECK_NOT_RUN_OFFLINE"] and api.requests == []
 
 
+# --- AuthZEN 1.0 projection (22.11 gate, option b) ---------------------------------------------------------------
+def test_authzen_allow_is_decision_true():
+    c, _ = checker(ok(profile(True)))
+    r = c.check_payment(**ARGS)
+    assert r["verdict"] == "ALLOW" and r["pay_now"] is True
+    assert r["authzen"] == {"decision": True}
+
+
+def test_authzen_block_is_decision_false_and_pay_now_false():
+    c, _ = checker(ok(profile(False, matcher_codes=("REQUEST_CONSTRAINT_LIMIT_EXCEEDED",))))
+    r = c.check_payment(**dict(ARGS, amount="30.00"))
+    assert r["verdict"] == "BLOCK" and r["pay_now"] is False
+    assert r["authzen"] == {"decision": False}
+    assert {"verdict", "status", "reasons", "pay_now", "verdict_source", "scope", "api_result"} <= set(r)
+
+
+def test_authzen_review_is_decision_true_with_human_approval_obligation():
+    c, _ = checker(ok(PAYMENT_REQUIRED, status=402))
+    r = c.check_payment(**ARGS)
+    assert r["verdict"] == "REVIEW" and r["pay_now"] is False
+    az = r["authzen"]
+    assert set(az) == {"decision", "context"} and az["decision"] is True
+    (obligation,) = az["context"]["obligations"]
+    assert obligation["id"] == "require_human_approval"
+    assert obligation["reason_codes"] == ["PAYMENT_REQUIRED_FOR_CHECK"]
+    assert "PAYMENT_REQUIRED_FOR_CHECK" in obligation["reason"] and "human approves" in obligation["reason"]
+    json.dumps(r)  # serializable as returned over MCP
+
+
+def _block_results():
+    yield checker(ok(profile(False)))[0].check_payment(**ARGS)
+    yield checker(ok(profile(False, matcher_codes=("EVIDENCE_EXPIRED",))))[0].check_payment(**ARGS)
+    yield checker(ok({"error": "authority_wire_invalid", "detail": "x"}, status=422))[0].check_payment(**ARGS)
+    yield checker(ok(profile(True)))[0].check_payment(**ARGS, agent_id="did:key:zSomeoneElse")
+    settle = base64.b64encode(json.dumps({"success": True}).encode()).decode()
+    paid = checker(ok(profile(False), headers={"PAYMENT-RESPONSE": settle}))[0]
+    yield paid.check_payment(**ARGS, payment_signature=SECRET_SIG)
+
+
+def test_block_never_has_pay_now_true():
+    results = list(_block_results())
+    assert len(results) == 5
+    for r in results:
+        assert r["verdict"] == "BLOCK", r["reasons"]
+        assert r["pay_now"] is False and r["authzen"] == {"decision": False}
+    for verdict in ("ALLOW", "BLOCK", "REVIEW"):
+        a = pc._answer(verdict, "checked", ["X"])
+        assert a["pay_now"] is (verdict == "ALLOW")
+        assert a["authzen"]["decision"] is (verdict != "BLOCK")
+
+
 # --- input validation ----------------------------------------------------------------------------------------------
 @pytest.mark.parametrize(
     "change, message",
@@ -322,4 +373,11 @@ def test_check_payment_registered_and_callable_over_mcp():
     assert set(schema["required"]) == {"evidence", "resource", "amount", "asset", "network"}
     assert "0.01 USDC" in tool.description and "holds no key" in tool.description
     res = asyncio.run(server.call_tool("check_payment", ARGS))
-    assert '"verdict": "ALLOW"' in json.dumps(res, default=str).replace('\\"', '"') and len(api.requests) == 1
+    # Parse the text content instead of matching a JSON string: mcp 2.x serializes compactly (no spaces), older
+    # versions returned a (content, structured) tuple instead of CallToolResult.
+    content = res.content if hasattr(res, "content") else res[0] if isinstance(res, tuple) else res
+    text = next(c.text for c in content if getattr(c, "type", None) == "text")
+    result = json.loads(text)
+    assert result["verdict"] == "ALLOW" and result["pay_now"] is True
+    assert result["authzen"] == {"decision": True}
+    assert len(api.requests) == 1

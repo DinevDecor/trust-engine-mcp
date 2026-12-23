@@ -80,7 +80,8 @@ snapshot.
 
 ## `check_payment` — unreleased (pending owner decision 22.11)
 
-> Not on PyPI or the MCP registry. This section describes a branch only; the release is decided on 22.11.
+> Not on PyPI or the MCP registry. This section describes a branch only. 22.11 gate: release only after the
+> AuthZEN projection below (done 23.12); the owner's release decision is still pending.
 
 Before an agent pays, `check_payment` asks [Agent Trust API](https://agenttrustapi.com) one question: **may this agent
 make exactly this payment?** It sends one `POST https://api.agenttrustapi.com/v1/authority/payment/match` with a
@@ -89,7 +90,8 @@ make exactly this payment?** It sends one `POST https://api.agenttrustapi.com/v1
 | Field | Meaning |
 |---|---|
 | `verdict` | `ALLOW` (the delegated authority covers exactly this payment), `BLOCK` (it does not, the evidence is invalid, or `agent_id` is not the authority's subject), `REVIEW` (no complete answer: payment required, timeout, network error, unexpected response, offline mode) |
-| `pay_now` | `true` only for `ALLOW` |
+| `pay_now` | `true` only for `ALLOW`; always `false` for `BLOCK` and `REVIEW` |
+| `authzen` | the same verdict as an [AuthZEN 1.0](https://openid.net/specs/authorization-api-1_0.html) Access Evaluation response (`decision` + `context`), see below |
 | `reasons` | reason codes, e.g. `AUTHORITY_MATCHED`, `AUTHORITY_NOT_MATCHED`, `REQUEST_CONSTRAINT_LIMIT_EXCEEDED`, `EVIDENCE_EXPIRED`, `PAYMENT_REQUIRED_FOR_CHECK` |
 | `api_result` | the API's `payment-authority-profile/v1` answer, unchanged |
 | `payment_required` | on HTTP 402: the x402 v2 requirements (`scheme`, `network`, `asset`, `amount`, `pay_to`, `max_timeout_seconds`) |
@@ -109,6 +111,36 @@ Invalid evidence (HTTP 422) is not charged.
 ALLOW/REVIEW/BLOCK. This tool projects the verdict with the authority rule of Agent Trust API's payment preflight
 (ATA-016) and says so in `verdict_source`. It checks the delegated authority only: not raw credentials, the payee,
 the asset or the payment itself; no legal guarantee, no insurance.
+
+**AuthZEN projection.** Every result also has an `authzen` object, so a policy enforcement point that speaks
+AuthZEN 1.0 can use it directly. The existing fields stay.
+
+| `verdict` | `authzen` | What the caller must do |
+|---|---|---|
+| `ALLOW` | `{"decision": true}` | may pay (`pay_now: true`) |
+| `BLOCK` | `{"decision": false}` | a BLOCK **MUST** stop the payment; `pay_now` is always `false` |
+| `REVIEW` | `{"decision": true, "context": {"obligations": [{"id": "require_human_approval", "reason": "...", "reason_codes": [...]}]}}` | do not pay until a human approves; `pay_now` stays `false` |
+
+Example (`REVIEW` after HTTP 402):
+
+```json
+"authzen": {
+  "decision": true,
+  "context": {
+    "obligations": [
+      {
+        "id": "require_human_approval",
+        "reason": "No complete authority answer (PAYMENT_REQUIRED_FOR_CHECK). Do not pay until a human approves this payment.",
+        "reason_codes": ["PAYMENT_REQUIRED_FOR_CHECK"]
+      }
+    ]
+  }
+}
+```
+
+AuthZEN 1.0 defines only `decision` (boolean) and an optional free-form `context` in the response. `obligations`
+is this tool's convention inside `context`, not a core AuthZEN field: a client that ignores `context` sees
+`decision: true` for `REVIEW`, so it must also honour `pay_now: false` (or read the obligation) before paying.
 
 With `TRUST_ENGINE_OFFLINE=1` it sends nothing and returns `REVIEW`. `TRUST_ENGINE_API_BASE_URL` overrides the API
 host (default `https://api.agenttrustapi.com`) for testing.

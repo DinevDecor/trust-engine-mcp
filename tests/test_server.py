@@ -533,9 +533,16 @@ def test_cli_channel_from_env():
 def test_entry_point_dispatch(monkeypatch, repo):
     monkeypatch.setenv("TRUST_ENGINE_OFFLINE", "1")
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    # Pin "today" like the other CLI tests. With the wall clock the outcome depended on the run date: the bundled
+    # calendar has claude-sonnet-4-5 retiring on 2026-11-30, and a date that has passed counts as retiring, so from
+    # 2026-12-01 "--days 1" exited 1 (failed on main too; nothing to do with the mcp library).
+    monkeypatch.setattr(cli, "TrustEngineTools", lambda source: TrustEngineTools(source, today=lambda: TODAY))
     with pytest.raises(SystemExit) as e:
         ms.main(["check", ".", "--days", "1"])
     assert e.value.code == 0
+    with pytest.raises(SystemExit) as e:
+        ms.main(["check", ".", "--days", "60"])  # claude-sonnet-4-5 is 18 days away: the exit code passes through
+    assert e.value.code == 1
     started = []
     monkeypatch.setattr(ms, "build_server", lambda t: type("S", (), {"run": lambda self: started.append(1)})())
     ms.main([])

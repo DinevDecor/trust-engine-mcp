@@ -60,7 +60,10 @@ CHECK_PAYMENT_DESCRIPTION = (
     "exactly this payment? Returns verdict ALLOW, REVIEW or BLOCK with reason codes; pay_now is true only for "
     "ALLOW. The verdict is projected from the API's matched true/false answer (ALLOW = the delegated authority "
     "covers exactly this payment; BLOCK = it does not, or the evidence is invalid; REVIEW = no complete answer). "
-    "It checks authority only, not the payee, the asset or the payment itself.\n\n"
+    "It checks authority only, not the payee, the asset or the payment itself. The same verdict is also given "
+    "as an AuthZEN 1.0 decision in authzen: BLOCK = decision false and the payment MUST NOT be made; REVIEW = "
+    "decision true with a require_human_approval obligation in context, and pay_now stays false until a human "
+    "approves.\n\n"
     "Inputs: evidence = the normalized authority-evidence/v1 object (with evidence_id) from your authority "
     "adapter, passed unchanged; resource = the payee/resource the payment goes to; amount = decimal string, e.g. "
     '"10.00"; asset, e.g. "USDC"; network, e.g. "eip155:8453"; optional bindings [{kind, value}], '

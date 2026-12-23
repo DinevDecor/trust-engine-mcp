@@ -24,6 +24,10 @@ the authority rule of ATA-016 (docs/ata-016-payment-preflight.md, src/agent_trus
 matched -> ALLOW (authority only); invalid, mismatched or not matched authority -> BLOCK; check missing or
 incomplete (payment required, service unreachable, unexpected answer) -> REVIEW.
 
+Every result also carries ``authzen``, the same verdict shaped as an AuthZEN 1.0 Access Evaluation response:
+ALLOW -> ``{"decision": true}``; BLOCK -> ``{"decision": false}``; REVIEW -> ``{"decision": true, "context":
+{"obligations": [{"id": "require_human_approval", ...}]}}`` with ``pay_now`` false until a human approves.
+
 The tool holds no key and never pays. On 402 it returns the payment requirements so the calling agent's own wallet
 can pay, then the agent calls again with ``payment_signature``. The signature is sent only as the
 ``PAYMENT-SIGNATURE`` header and is never returned, logged or stored.
@@ -220,12 +224,43 @@ def _valid_result(data: dict[str, Any] | None) -> bool:
     return True
 
 
+OBLIGATION_HUMAN_APPROVAL = "require_human_approval"
+
+
+def authzen_projection(verdict: str, reasons: list[str]) -> dict[str, Any]:
+    """The verdict as an AuthZEN 1.0 Access Evaluation response: ``{"decision": bool, "context": {...}}``.
+
+    ALLOW -> decision true. BLOCK -> decision false (the payment MUST NOT be made). REVIEW -> decision true with a
+    ``require_human_approval`` obligation in ``context``; ``pay_now`` stays false until a human approves.
+    Obligations are this tool's convention inside ``context``; AuthZEN 1.0 does not define them as a core field.
+    """
+    if verdict == "ALLOW":
+        return {"decision": True}
+    if verdict == "BLOCK":
+        return {"decision": False}
+    return {
+        "decision": True,
+        "context": {
+            "obligations": [
+                {
+                    "id": OBLIGATION_HUMAN_APPROVAL,
+                    "reason": "No complete authority answer ("
+                    + ", ".join(reasons)
+                    + "). Do not pay until a human approves this payment.",
+                    "reason_codes": list(reasons),
+                }
+            ]
+        },
+    }
+
+
 def _answer(verdict: str, status: str, reasons: list[str], **extra: Any) -> dict[str, Any]:
     out: dict[str, Any] = {
         "verdict": verdict,
         "status": status,
         "reasons": reasons,
         "pay_now": verdict == "ALLOW",
+        "authzen": authzen_projection(verdict, reasons),
         "verdict_source": VERDICT_SOURCE,
         "scope": SCOPE_NOTE,
     }
